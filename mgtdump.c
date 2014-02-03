@@ -3,7 +3,11 @@
 #include <err.h>
 #include <pcap/pcap.h>
 #include <sys/types.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <string.h>
+#include <iwlib.h>
 
 typedef u_int8_t byte;
 
@@ -212,6 +216,55 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
     
 }
 
+void set_channel(const char *name, int fd, unsigned int channel) {
+    fd = socket(PF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if(fd == -1) {
+        errx(1, "socket");
+    }
+    struct iwreq req;
+    memset(&req, 0, sizeof(req));
+    snprintf(req.ifr_name, IFNAMSIZ, "%s", name);
+    struct iw_range range;
+    memset(&range, 0, sizeof(range));
+    if(iw_get_range_info(fd, name, &range)) {
+        errx(1, "couldn't get range info for interface");
+    }
+    double freq = 0.0d;
+    if(iw_channel_to_freq(channel, &freq, &range) < 0) {
+        warn("couldn't convert channel to %d", channel);
+        close(fd);
+        return;
+    }
+    iw_float2freq(freq, &req.u.freq);
+    if(ioctl(fd, SIOCSIWFREQ, &req)) {
+        warn("couldn't change channel to %d", channel);
+        close(fd);
+        return;
+    }
+    printf("set channel\n");
+    close(fd);
+}
+
+void print_channel(const char *name, int fd) {
+    struct iwreq req;
+    memset(&req, 0, sizeof(req));
+    snprintf(req.ifr_name, IFNAMSIZ, "%s", name);
+
+    if(ioctl(fd, SIOCGIWFREQ, &req)) {
+        perror("couldn't get channel");
+        return;
+    }
+    struct iw_range range;
+    memset(&range, 0, sizeof(range));
+    if(iw_get_range_info(fd, name, &range)) {
+        errx(1, "couldn't get range info for interface");
+    }
+    float freq = iw_freq2float(&req.u.freq);
+    int channel = iw_freq_to_channel(iw_freq2float(&req.u.freq), &range);
+    printf("freq %e  channel %d\n", freq, channel);
+    //printf("m %d  e %hd  i %d  flags %d\n", req.freq.m, req.freq.e, (req.freq.i & 0xff), (req.freq.flags & 0xff));
+}
+
 int main(int argc, char * const argv[]) {
     if(argc < 2) {
         errx(1, "usage: %s device", argv[0]);
@@ -259,11 +312,13 @@ int main(int argc, char * const argv[]) {
         errx(1, "error setting filter: %s", pcap_geterr(pcap));
     }
     pcap_freecode(&bpfp);
+    set_channel(devname, 1, 1);
 
-
-
-    int retval = pcap_loop(pcap, -1, pkt_callback, NULL);
-    printf("pcap_loop retval: %d\n", retval);
+    while(1) {
+        print_channel(devname, pcap_get_selectable_fd(pcap));
+        int retval = pcap_loop(pcap, 1, pkt_callback, NULL);
+        printf("pcap_loop retval: %d\n", retval);
+    }
     return 0;
 }
 
