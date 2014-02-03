@@ -2,10 +2,214 @@
 #include <stdlib.h>
 #include <err.h>
 #include <pcap/pcap.h>
+#include <sys/types.h>
 #include <string.h>
 
-void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char *bytes) {
-    printf("pkt_callbackn\n");
+typedef u_int8_t byte;
+
+int frequency_to_channel(unsigned short freq) {
+    switch(freq) {
+        case 2412:
+            return 1;
+        case 2417: 
+            return 2;
+        case 2422:
+            return 3;
+        case 2427:
+            return 4;
+        case 2432:
+            return 5;
+        case 2437:
+            return 6;
+        case 2442:
+            return 7;
+        case 2447:
+            return 8;
+        case 2452:
+            return 9;
+        case 2457:
+            return 10;
+        case 2462:
+            return 11;
+        case 2467:
+            return 12;
+        case 2472:
+            return 13;
+        case 2484:
+            return 14;
+        case 5180:
+            return 36;
+        case 5200:
+            return 40;
+        case 5220:
+            return 44;
+        case 5240:
+            return 48;
+        case 5260:
+            return 52;
+        case 5280:
+            return 56;
+        case 5300:
+            return 60;
+        case 5320:
+            return 64;
+        case 5500:
+            return 100;
+        case 5520:
+            return 104;
+        case 5540:
+            return 108;
+        case 5560:
+            return 112;
+        case 5580:
+            return 116;
+        case 5600:
+            return 120;
+        case 5620:
+            return 124;
+        case 5640:
+            return 128;
+        case 5660:
+            return 132;
+        case 5680:
+            return 136;
+        case 5700:
+            return 140;
+        case 5745:
+            return 149;
+        case 5765:
+            return 153;
+        case 5785:
+            return 157;
+        case 5805:
+            return 161;
+        default:
+            return -1;
+    }
+}
+
+void hexdump(FILE *fp, const unsigned char * const buf, unsigned long len) {
+    for(unsigned int i = 0; i < len; i += 16) {
+        unsigned int j = 0;
+        fprintf(fp, "%04x  ", i);
+        for(j = 0; j < 8 && (i+j) < len; j++) {
+            fprintf(fp, "%02x ", buf[i+j]);
+        }
+        fputc(' ', fp);
+        for(j = 8; j < 16 && (i+j) < len; j++) {
+            fprintf(fp, "%02x ", buf[i+j]);
+        }
+        fputc('\n', fp);
+    }
+    fputc('\n', fp);
+}
+
+#define RET(msg) \
+{ \
+    fprintf(stderr, "%s\n", msg); \
+    return; \
+}
+
+u_int16_t ltohs(const u_int8_t *buf, unsigned long offset) {
+    unsigned short o = ((buf[offset+1] & 0xff) << 8);
+    o |= (buf[offset] & 0xff);
+    return o;
+}
+u_int32_t ltohl(const u_int8_t *buf, unsigned long offset) {
+    u_int32_t o = 
+        ((buf[offset+3] & 0xff) << 24)
+        | ((buf[offset+2] & 0xff) << 16) 
+        | ((buf[offset+1] & 0xff) << 8) 
+        | (buf[offset] & 0xff);
+    return o;
+}
+
+const unsigned char hexchars[] = "0123456789abcdef";
+void print_ssid(const char *ssid, unsigned short chanfreq) {
+    const unsigned long slen = strlen(ssid);
+    char ssidbuf[slen * 4 + 1], *sptr = ssidbuf;
+    memset(ssidbuf, 0, slen * 4 + 1);
+    for(unsigned long i = 0; i < slen; i++) {
+        const unsigned char c = ssid[i];
+        if(c >= 0x20 && c < 0x7f) {
+            *sptr = c;
+            sptr++;
+        } else {
+            *sptr++ = '\\';
+            *sptr++ = 'x';
+            *sptr++ = hexchars[(c >> 4) & 0xf];
+            *sptr++ = hexchars[c & 0xf];
+        }
+    }
+    printf("--- ");
+    if(chanfreq != 0) { 
+        const int channel = frequency_to_channel(chanfreq);
+        if(channel == -1) {
+            printf("chanfreq %hd ", chanfreq);
+        } else {
+            printf("channel %d ", channel);
+        }
+    }
+    printf("ssid %s ", ssidbuf);
+    printf("\n");
+}
+
+#define PRESENT_TSFT 1
+#define PRESENT_FLAGS 2
+#define PRESENT_RATE 4
+#define PRESENT_CHANNEL 4
+
+void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt) {
+    hexdump(stderr, pkt, h->caplen);
+    fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
+    const unsigned int len = h->caplen;
+    if(len < 8) {
+        RET("truncated packet");
+    }
+    const unsigned short rtaplen = ltohs(pkt, 2);
+    if(rtaplen > len) {
+        RET("truncated packet -- no radiotap");
+    }
+    const unsigned long present = ltohl(pkt, 4);
+    unsigned short chanfreq = 0;
+    if(present & PRESENT_CHANNEL) {
+        unsigned int channeloff = 8;
+        if(present & PRESENT_TSFT) {
+            channeloff += 8;
+        }
+        if(present & PRESENT_FLAGS) {
+            channeloff += 1;
+        }
+        if(present & PRESENT_RATE) {
+            channeloff += 1;
+        }
+        chanfreq = ltohs(pkt, channeloff);
+    }
+    if(rtaplen + 24 >= len) {
+        RET("truncated packet - no management");
+    }
+    unsigned long o = rtaplen + 24;
+    while((o+1) < len) {
+        byte tag = pkt[o];
+        byte taglen = pkt[o+1];
+        fprintf(stderr, "tag %d  taglen %d\n", tag, taglen);
+        if((o+taglen) > len) {
+            RET("truncated packet at tag");
+        }
+        if(tag == 0) {
+            if(taglen == 0) {
+                print_ssid("<broadcast>", chanfreq);
+            } else {
+                char buf[taglen+1];
+                memcpy(buf, &pkt[o+2], taglen);
+                buf[taglen] = 0;
+                print_ssid(buf, chanfreq);
+            }
+            return;
+        }
+        o += (2 + taglen);
+    }
+    
 }
 
 int main(int argc, char * const argv[]) {
