@@ -170,6 +170,7 @@ void print_ssid(const unsigned char *dest_addr, const unsigned char *src_addr, c
     }
     printf(" ssid %s ", ssidbuf);
     printf("\n");
+    fflush(stdout);
 }
 
 #define PRESENT_TSFT 1
