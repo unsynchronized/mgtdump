@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <pthread.h>
 #include <string.h>
 #include <iwlib.h>
 
@@ -177,14 +178,16 @@ void print_ssid(const unsigned char *dest_addr, const unsigned char *src_addr, c
 #define PRESENT_CHANNEL 4
 
 void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt) {
-    hexdump(stderr, pkt, h->caplen);
-    fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
+    //hexdump(stderr, pkt, h->caplen);
+    //fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
     const unsigned int len = h->caplen;
     if(len < 8) {
         RET("truncated packet");
     }
     const unsigned short rtaplen = ltohs(pkt, 2);
     if(rtaplen > len) {
+        hexdump(stderr, pkt, h->caplen);
+        fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
         RET("truncated packet -- no radiotap");
     }
     const unsigned long present = ltohl(pkt, 4);
@@ -203,6 +206,8 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
         chanfreq = ltohs(pkt, channeloff);
     }
     if(rtaplen + 24 >= len) {
+        hexdump(stderr, pkt, h->caplen);
+        fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
         RET("truncated packet - no management");
     }
     unsigned char dest_addr[6], src_addr[6], bssid[6];
@@ -213,8 +218,9 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
     while((o+1) < len) {
         byte tag = pkt[o];
         byte taglen = pkt[o+1];
-        fprintf(stderr, "tag %d  taglen %d\n", tag, taglen);
         if((o+taglen) > len) {
+            hexdump(stderr, pkt, h->caplen);
+            fprintf(stderr, "got packet: caplen %d  len %d\n", h->caplen, h->len);
             RET("truncated packet at tag");
         }
         if(tag == 0) {
@@ -228,6 +234,7 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
             }
             return;
         }
+        fprintf(stderr, "tag %d  taglen %d\n", tag, taglen);
         o += (2 + taglen);
     }
     
@@ -258,7 +265,7 @@ void set_channel(const char *name, unsigned int channel) {
         close(fd);
         return;
     }
-    fprintf(stderr, "channel set to %d\n", channel);
+    //fprintf(stderr, "channel set to %d\n", channel);
     close(fd);
 }
 
@@ -282,9 +289,56 @@ void print_channel(const char *name, int fd) {
     //printf("m %d  e %hd  i %d  flags %d\n", req.freq.m, req.freq.e, (req.freq.i & 0xff), (req.freq.flags & 0xff));
 }
 
+//const int channels[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+const int channels[] = { 1, 3, 6, 8, 11, 14 };
+const int nchannels = sizeof(channels)/sizeof(int);
+
+void active_weight(pcap_t *pcap, const char * const devname, unsigned int timeout) {
+    int i = 0;
+    while(1) {
+        set_channel(devname, channels[i]);
+        pcap_dispatch(pcap, -1, pkt_callback, NULL);
+        i = (i + 1) % nchannels;
+    }
+}
+
+struct changer_args {
+    const char * const devname;
+    unsigned long intervalus;
+};
+void *channel_changer(void *a) {
+    struct changer_args *args = (struct changer_args *)a;
+    int i = 0;
+    fprintf(stderr, "interval: %lu usec\n", args->intervalus);
+    while(1) {
+        usleep(args->intervalus);
+        set_channel(args->devname, channels[i]);
+        i = (i + 1) % nchannels;
+    }
+    return NULL;
+}
+
+void constant_loop(pcap_t *pcap, const char * const devname, unsigned long intervalus) {
+    pthread_t thread;
+    struct changer_args args = {
+        .devname = devname,
+        .intervalus = intervalus
+    };
+    int tid = pthread_create(&thread, NULL, channel_changer, &args);
+    fprintf(stderr, "thread id: %d\n", tid);
+    while(1) {
+        int retval = pcap_loop(pcap, -1, pkt_callback, NULL);
+        fprintf(stderr, "pcap_loop retval: %d\n", retval);
+    }
+}
+
 int main(int argc, char * const argv[]) {
     if(argc < 2) {
-        errx(1, "usage: %s device", argv[0]);
+        errx(1, "usage: %s device [loopinterval]", argv[0]);
+    }
+    unsigned long intervalus = 250000;
+    if(argc > 2) {
+        intervalus = strtoul(argv[2], 0, 10);
     }
     const char * const devname = argv[1];
     char errbuf[PCAP_ERRBUF_SIZE+1];
@@ -307,7 +361,7 @@ int main(int argc, char * const argv[]) {
     if(pcap_set_buffer_size(pcap, 2048 * 1024) != 0) {
         errx(1, "error setting snaplen: %s", pcap_geterr(pcap));
     }
-    if(pcap_set_timeout(pcap, 250) != 0) {
+    if(pcap_set_timeout(pcap, 1000) != 0) {
         errx(1, "error setting read timeout: %s", pcap_geterr(pcap));
     }
     if(pcap_activate(pcap) != 0) {
@@ -329,13 +383,8 @@ int main(int argc, char * const argv[]) {
         errx(1, "error setting filter: %s", pcap_geterr(pcap));
     }
     pcap_freecode(&bpfp);
-    set_channel(devname, 8);
 
-    while(1) {
-        print_channel(devname, pcap_get_selectable_fd(pcap));
-        int retval = pcap_loop(pcap, 1, pkt_callback, NULL);
-        fprintf(stderr, "pcap_loop retval: %d\n", retval);
-    }
+    constant_loop(pcap, devname, intervalus);
     return 0;
 }
 
