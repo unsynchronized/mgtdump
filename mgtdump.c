@@ -293,8 +293,9 @@ void print_channel(const char *name, int fd) {
 const int channels[] = { 1, 3, 6, 8, 11, 14 };
 const int nchannels = sizeof(channels)/sizeof(int);
 
-void active_weight(pcap_t *pcap, const char * const devname, unsigned int timeout) {
+void active_weight(pcap_t *pcap, const char * const devname) {
     int i = 0;
+    fprintf(stderr, "active-channel-weighted hopping strategy\n");
     while(1) {
         set_channel(devname, channels[i]);
         pcap_dispatch(pcap, -1, pkt_callback, NULL);
@@ -325,7 +326,7 @@ void constant_loop(pcap_t *pcap, const char * const devname, unsigned long inter
         .intervalus = intervalus
     };
     int tid = pthread_create(&thread, NULL, channel_changer, &args);
-    fprintf(stderr, "thread id: %d\n", tid);
+    fprintf(stderr, "constant-time channel hopping strategy; thread id: %d\n", tid);
     while(1) {
         int retval = pcap_loop(pcap, -1, pkt_callback, NULL);
         fprintf(stderr, "pcap_loop retval: %d\n", retval);
@@ -334,13 +335,24 @@ void constant_loop(pcap_t *pcap, const char * const devname, unsigned long inter
 
 int main(int argc, char * const argv[]) {
     if(argc < 2) {
-        errx(1, "usage: %s device [loopinterval]", argv[0]);
+        errx(1, "usage: %s [-a] device [loopinterval]", argv[0]);
     }
+    int aflag = 0, ch;
+    while((ch = getopt(argc, argv, "a")) != -1) {
+        switch(ch) {
+            case 'a':
+                aflag = 1;
+                break;
+        }
+    }
+    argc -= optind;
+    argv += optind;
     unsigned long intervalus = 250000;
-    if(argc > 2) {
-        intervalus = strtoul(argv[2], 0, 10);
+    if(argc > 1) {
+        intervalus = strtoul(argv[1], 0, 10);
     }
-    const char * const devname = argv[1];
+    const char * const devname = argv[0];
+    fprintf(stderr, "devname: %s  interval: %lu\n", devname, intervalus);
     char errbuf[PCAP_ERRBUF_SIZE+1];
 
     memset(errbuf, 0, sizeof(errbuf));
@@ -361,7 +373,7 @@ int main(int argc, char * const argv[]) {
     if(pcap_set_buffer_size(pcap, 2048 * 1024) != 0) {
         errx(1, "error setting snaplen: %s", pcap_geterr(pcap));
     }
-    if(pcap_set_timeout(pcap, 1000) != 0) {
+    if(pcap_set_timeout(pcap, intervalus/1000) != 0) {
         errx(1, "error setting read timeout: %s", pcap_geterr(pcap));
     }
     if(pcap_activate(pcap) != 0) {
@@ -384,7 +396,11 @@ int main(int argc, char * const argv[]) {
     }
     pcap_freecode(&bpfp);
 
-    constant_loop(pcap, devname, intervalus);
+    if(aflag) {
+        active_weight(pcap, devname);
+    } else {
+        constant_loop(pcap, devname, intervalus);
+    }
     return 0;
 }
 
