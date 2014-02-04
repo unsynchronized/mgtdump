@@ -128,8 +128,18 @@ u_int32_t ltohl(const u_int8_t *buf, unsigned long offset) {
     return o;
 }
 
+void print_mac(const unsigned char * const macbuf, FILE *fp) {
+    fprintf(fp, "%02x:%02x:%02x:%02x:%02x:%02x", 
+            (macbuf[0] & 0xff),
+            (macbuf[1] & 0xff),
+            (macbuf[2] & 0xff),
+            (macbuf[3] & 0xff),
+            (macbuf[4] & 0xff),
+            (macbuf[5] & 0xff));
+}
+
 const unsigned char hexchars[] = "0123456789abcdef";
-void print_ssid(const char *ssid, unsigned short chanfreq) {
+void print_ssid(const unsigned char *dest_addr, const unsigned char *src_addr, const unsigned char *bssid, const char *ssid, unsigned short chanfreq) {
     const unsigned long slen = strlen(ssid);
     char ssidbuf[slen * 4 + 1], *sptr = ssidbuf;
     memset(ssidbuf, 0, slen * 4 + 1);
@@ -145,16 +155,19 @@ void print_ssid(const char *ssid, unsigned short chanfreq) {
             *sptr++ = hexchars[c & 0xf];
         }
     }
-    printf("--- ");
+    printf("--- dest ");
+    print_mac(dest_addr, stdout);
+    printf(" src ");
+    print_mac(src_addr, stdout);
     if(chanfreq != 0) { 
         const int channel = frequency_to_channel(chanfreq);
         if(channel == -1) {
-            printf("chanfreq %hd ", chanfreq);
+            printf(" chanfreq %hd", chanfreq);
         } else {
-            printf("channel %d ", channel);
+            printf(" channel %d", channel);
         }
     }
-    printf("ssid %s ", ssidbuf);
+    printf(" ssid %s ", ssidbuf);
     printf("\n");
 }
 
@@ -192,6 +205,10 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
     if(rtaplen + 24 >= len) {
         RET("truncated packet - no management");
     }
+    unsigned char dest_addr[6], src_addr[6], bssid[6];
+    memcpy(dest_addr, &pkt[rtaplen+4], 6);
+    memcpy(src_addr, &pkt[rtaplen+10], 6);
+    memcpy(bssid, &pkt[rtaplen+16], 6);
     unsigned long o = rtaplen + 24;
     while((o+1) < len) {
         byte tag = pkt[o];
@@ -202,12 +219,12 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
         }
         if(tag == 0) {
             if(taglen == 0) {
-                print_ssid("<broadcast>", chanfreq);
+                print_ssid(dest_addr, src_addr, bssid, "<broadcast>", chanfreq);
             } else {
                 char buf[taglen+1];
                 memcpy(buf, &pkt[o+2], taglen);
                 buf[taglen] = 0;
-                print_ssid(buf, chanfreq);
+                print_ssid(dest_addr, src_addr, bssid, buf, chanfreq);
             }
             return;
         }
@@ -216,8 +233,8 @@ void pkt_callback(u_char *user, const struct pcap_pkthdr *h, const u_char * pkt)
     
 }
 
-void set_channel(const char *name, int fd, unsigned int channel) {
-    fd = socket(PF_INET, SOCK_DGRAM, IPPROTO_IP);
+void set_channel(const char *name, unsigned int channel) {
+    int fd = socket(PF_INET, SOCK_DGRAM, IPPROTO_IP);
     if(fd == -1) {
         errx(1, "socket");
     }
@@ -241,7 +258,7 @@ void set_channel(const char *name, int fd, unsigned int channel) {
         close(fd);
         return;
     }
-    printf("set channel\n");
+    fprintf(stderr, "channel set to %d\n", channel);
     close(fd);
 }
 
@@ -261,7 +278,7 @@ void print_channel(const char *name, int fd) {
     }
     float freq = iw_freq2float(&req.u.freq);
     int channel = iw_freq_to_channel(iw_freq2float(&req.u.freq), &range);
-    printf("freq %e  channel %d\n", freq, channel);
+    fprintf(stderr, "freq %e  channel %d\n", freq, channel);
     //printf("m %d  e %hd  i %d  flags %d\n", req.freq.m, req.freq.e, (req.freq.i & 0xff), (req.freq.flags & 0xff));
 }
 
@@ -312,12 +329,12 @@ int main(int argc, char * const argv[]) {
         errx(1, "error setting filter: %s", pcap_geterr(pcap));
     }
     pcap_freecode(&bpfp);
-    set_channel(devname, 1, 1);
+    set_channel(devname, 8);
 
     while(1) {
         print_channel(devname, pcap_get_selectable_fd(pcap));
         int retval = pcap_loop(pcap, 1, pkt_callback, NULL);
-        printf("pcap_loop retval: %d\n", retval);
+        fprintf(stderr, "pcap_loop retval: %d\n", retval);
     }
     return 0;
 }
